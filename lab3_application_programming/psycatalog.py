@@ -1,12 +1,14 @@
+import os
+
 import psycopg2
 import sys
 def main():
-    # Database connection variables:
-    host = "localhost"
-    dbname="postgres"
-    user="postgres"
-    password=""
-    port=5432
+    # Database connection variables (match the local compose stack):
+    host = os.environ.get("PGHOST", "localhost")
+    dbname = os.environ.get("POSTGRES_DB", "lab")
+    user = os.environ.get("POSTGRES_USER", "your_user")
+    password = os.environ.get("POSTGRES_PASSWORD", "your_password")
+    port = int(os.environ.get("PGPORT", "5432"))
     # Opening a connection to Postgres:  
     con = psycopg2.connect(host=host, dbname=dbname,  user=user, password=password, port=port)
     query = """SELECT tablename

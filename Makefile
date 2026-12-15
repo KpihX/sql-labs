@@ -1,22 +1,22 @@
 -include .env
 export
 
-COMPOSE := docker compose 
-DB_SERVICE := db 
+COMPOSE := docker compose
+DB_SERVICE := db
 
 .PHONY: up down logs shell psql
 
 up:
-	$(COMPOSE) up -d 
+	$(COMPOSE) up -d
 
 down:
 	$(COMPOSE) down
 
 logs:
-	$(COMPOSE) logs -f 
+	$(COMPOSE) logs -f
 
 shell:
 	$(COMPOSE) exec $(DB_SERVICE) bash
 
 psql:
-	$(COMPOSE) exec $(DB_SERVICE) sh -c "psql -U $(POSTGRES_USER) -d $(POSTGRES_DB)"  
+	$(COMPOSE) exec $(DB_SERVICE) sh -c "psql -U $(POSTGRES_USER) -d $(POSTGRES_DB)"
