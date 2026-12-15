@@ -1,0 +1,1012 @@
+# SQL Wiki
+
+Practical PostgreSQL and `psql` reference for Database Management Systems.
+
+This document is a hands-on map of the major SQL command families. SQL is a
+large language with PostgreSQL-specific extensions, so this is not a copy of
+the full vendor reference. It covers the operations needed to design, inspect,
+query, modify, secure, optimize, and maintain a relational database.
+
+Official references:
+
+- PostgreSQL SQL commands: <https://www.postgresql.org/docs/17/sql-commands.html>
+- PostgreSQL `psql`: <https://www.postgresql.org/docs/17/app-psql.html>
+
+## 1. Mental model
+
+```text
+PostgreSQL server
+  database
+    schema
+      table
+        columns
+        rows
+        constraints
+        indexes
+```
+
+| Object | Role | Example |
+|---|---|---|
+| Server | One PostgreSQL instance | Docker service `db` |
+| Database | Isolated collection of schemas | `lab` |
+| Schema | Namespace inside a database | `public` |
+| Table | Typed relation made of rows | `students` |
+| Column | Named attribute with a type | `email TEXT` |
+| Row | One tuple/record | one student |
+| Constraint | Rule enforced by PostgreSQL | `PRIMARY KEY`, `CHECK` |
+| Index | Access path that can accelerate reads | B-tree on `email` |
+
+The default schema is `public`, so these mean the same thing when `public` is
+on the search path:
+
+```sql
+SELECT * FROM students;
+SELECT * FROM public.students;
+```
+
+## 2. SQL versus `psql`
+
+SQL is sent to PostgreSQL and normally ends with `;`.
+
+```sql
+SELECT current_database();
+```
+
+`psql` meta-commands are client-side helpers. They start with `\` and do not
+need `;`.
+
+```text
+\dt
+\d students
+\q
+```
+
+## 3. Connect and navigate in `psql`
+
+```text
+\conninfo                    Show current connection
+\l                           List databases
+\c lab                       Connect to database lab
+\dn                          List schemas
+\dt                          List tables in visible schemas
+\dt *.*                      List tables in every schema
+\d students                  Inspect table structure
+\d+ students                 Inspect structure plus size and details
+\di                          List indexes
+\dv                          List views
+\df                          List functions
+\du                          List roles
+\x                           Toggle expanded result display
+\timing                      Toggle query timing
+\h SELECT                    SQL help for SELECT
+\?                           List psql meta-commands
+\q                           Quit psql
+```
+
+Useful session settings:
+
+```text
+\pset pager off              Disable pager for long output
+\pset null '[NULL]'          Make NULL visible in result tables
+\set ON_ERROR_STOP on        Stop scripts at the first error
+```
+
+## 4. Run SQL files
+
+Inside `psql`:
+
+```text
+\i /path/visible/to/00_schema.sql
+\ir 01_seed.sql
+```
+
+`\i` accepts an absolute path. `\ir` resolves a relative path from the script
+currently being executed.
+
+When `psql` runs inside Docker, it can read only container paths. Mount the
+project SQL folder as `/sql`, then run:
+
+```text
+\i /sql/00_schema.sql
+```
+
+From the host shell, stream a host file into container-side `psql`:
+
+```bash
+docker compose exec -T db psql -U kpihx -d lab < sql/00_schema.sql
+```
+
+## 5. Data types
+
+| Family | Common types | Use |
+|---|---|---|
+| Integers | `SMALLINT`, `INTEGER`, `BIGINT` | counts, identifiers |
+| Exact decimals | `NUMERIC(p, s)`, `DECIMAL(p, s)` | money, measured values |
+| Floating point | `REAL`, `DOUBLE PRECISION` | approximate scientific values |
+| Text | `TEXT`, `VARCHAR(n)`, `CHAR(n)` | labels and free text |
+| Boolean | `BOOLEAN` | true/false flags |
+| Date/time | `DATE`, `TIME`, `TIMESTAMP`, `TIMESTAMPTZ`, `INTERVAL` | temporal data |
+| Binary | `BYTEA` | raw bytes |
+| Structured | `JSON`, `JSONB`, arrays such as `TEXT[]` | semi-structured data |
+| Identity | `GENERATED ... AS IDENTITY`, `UUID` | generated identifiers |
+
+Prefer `TEXT` unless a length is a real business rule. Prefer `NUMERIC` for
+money rather than floating point.
+
+```sql
+CREATE TABLE measurements (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  value NUMERIC(10, 3) NOT NULL,
+  valid BOOLEAN NOT NULL DEFAULT true,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+```
+
+## 6. Create and remove databases and schemas
+
+```sql
+CREATE DATABASE smoke_lab;
+CREATE DATABASE smoke_lab WITH OWNER kpihx;
+```
+
+Connect before creating objects:
+
+```text
+\c smoke_lab
+```
+
+Remove a disposable database only after connecting elsewhere:
+
+```text
+\c postgres
+```
+
+```sql
+DROP DATABASE IF EXISTS smoke_lab;
+```
+
+Create namespaces inside a database:
+
+```sql
+CREATE SCHEMA teaching;
+CREATE SCHEMA IF NOT EXISTS teaching;
+SET search_path TO teaching, public;
+DROP SCHEMA teaching;
+DROP SCHEMA teaching CASCADE;
+```
+
+`CREATE DATABASE` and `DROP DATABASE` cannot run inside `BEGIN ... COMMIT`.
+
+## 7. Create tables and constraints
+
+```sql
+CREATE TABLE students (
+  sid BIGINT GENERATED BY DEFAULT AS IDENTITY,
+  full_name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  birth_date DATE,
+  gpa NUMERIC(3, 2),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+  CONSTRAINT students_pk PRIMARY KEY (sid),
+  CONSTRAINT students_email_unique UNIQUE (email),
+  CONSTRAINT students_gpa_range CHECK (gpa BETWEEN 0.00 AND 4.00)
+);
+```
+
+### Primary key
+
+A primary key is unique and never NULL.
+
+```sql
+PRIMARY KEY (sid)
+PRIMARY KEY (order_id, product_id)
+```
+
+### Foreign key
+
+```sql
+CREATE TABLE enrollments (
+  student_id BIGINT NOT NULL,
+  course_code TEXT NOT NULL,
+  enrolled_at DATE NOT NULL DEFAULT current_date,
+
+  PRIMARY KEY (student_id, course_code),
+  FOREIGN KEY (student_id) REFERENCES students (sid)
+);
+```
+
+Choose deletion behavior deliberately:
+
+```sql
+FOREIGN KEY (student_id)
+  REFERENCES students (sid)
+  ON DELETE RESTRICT;
+
+FOREIGN KEY (student_id)
+  REFERENCES students (sid)
+  ON DELETE CASCADE;
+
+FOREIGN KEY (student_id)
+  REFERENCES students (sid)
+  ON DELETE SET NULL;
+```
+
+### Constraint summary
+
+| Constraint | Rule |
+|---|---|
+| `NOT NULL` | Value must exist |
+| `UNIQUE` | Value or column combination is unique |
+| `PRIMARY KEY` | Unique row identity |
+| `FOREIGN KEY` | Referenced row must exist |
+| `CHECK` | Boolean condition must be true or NULL |
+| `DEFAULT` | Value used when omitted |
+
+## 8. Alter an existing table
+
+```sql
+ALTER TABLE students ADD COLUMN phone TEXT;
+ALTER TABLE students DROP COLUMN phone;
+ALTER TABLE students DROP COLUMN IF EXISTS phone;
+ALTER TABLE students RENAME COLUMN full_name TO name;
+ALTER TABLE students RENAME TO learners;
+```
+
+Change type:
+
+```sql
+ALTER TABLE students
+ALTER COLUMN gpa TYPE NUMERIC(4, 2);
+
+ALTER TABLE students
+ALTER COLUMN sid TYPE BIGINT USING sid::BIGINT;
+```
+
+Change nullability/defaults:
+
+```sql
+ALTER TABLE students ALTER COLUMN email SET NOT NULL;
+ALTER TABLE students ALTER COLUMN email DROP NOT NULL;
+ALTER TABLE students ALTER COLUMN gpa SET DEFAULT 0.00;
+ALTER TABLE students ALTER COLUMN gpa DROP DEFAULT;
+```
+
+Add and remove constraints:
+
+```sql
+ALTER TABLE students
+ADD CONSTRAINT students_email_unique UNIQUE (email);
+
+ALTER TABLE students
+DROP CONSTRAINT students_email_unique;
+```
+
+Inspect exact constraint names first:
+
+```text
+\d students
+```
+
+## 9. Insert data
+
+```sql
+INSERT INTO students (full_name, email, gpa)
+VALUES ('Ivann', 'ivann@example.com', 3.95);
+```
+
+Insert multiple rows:
+
+```sql
+INSERT INTO students (full_name, email, gpa)
+VALUES
+  ('Alice', 'alice@example.com', 3.80),
+  ('Bob', 'bob@example.com', 3.20);
+```
+
+Return generated values:
+
+```sql
+INSERT INTO students (full_name, email)
+VALUES ('Charlie', 'charlie@example.com')
+RETURNING sid, full_name;
+```
+
+Insert result of a query:
+
+```sql
+INSERT INTO archived_students (sid, full_name)
+SELECT sid, full_name
+FROM students
+WHERE gpa < 2.00;
+```
+
+Handle a uniqueness conflict:
+
+```sql
+INSERT INTO students (full_name, email)
+VALUES ('Alice', 'alice@example.com')
+ON CONFLICT (email) DO NOTHING;
+```
+
+Upsert:
+
+```sql
+INSERT INTO students (full_name, email, gpa)
+VALUES ('Alice Updated', 'alice@example.com', 3.90)
+ON CONFLICT (email) DO UPDATE
+SET full_name = EXCLUDED.full_name,
+    gpa = EXCLUDED.gpa;
+```
+
+## 10. Read data with SELECT
+
+```sql
+SELECT * FROM students;
+
+SELECT sid, full_name, gpa
+FROM students;
+
+SELECT DISTINCT gpa
+FROM students;
+```
+
+Filter rows:
+
+```sql
+SELECT * FROM students WHERE gpa >= 3.50;
+SELECT * FROM students WHERE gpa BETWEEN 3.00 AND 4.00;
+SELECT * FROM students WHERE sid IN (1, 2, 3);
+SELECT * FROM students WHERE email LIKE '%@example.com';
+SELECT * FROM students WHERE email ILIKE '%@EXAMPLE.COM';
+SELECT * FROM students WHERE birth_date IS NULL;
+SELECT * FROM students WHERE birth_date IS NOT NULL;
+```
+
+Order and limit:
+
+```sql
+SELECT sid, full_name, gpa
+FROM students
+ORDER BY gpa DESC, full_name ASC
+LIMIT 10
+OFFSET 20;
+```
+
+Aliases improve readability:
+
+```sql
+SELECT full_name AS student, gpa AS grade_point_average
+FROM students;
+```
+
+## 11. Expressions, NULL, CASE, and functions
+
+```sql
+SELECT full_name, gpa * 25 AS percentage
+FROM students;
+```
+
+`NULL` means unknown or absent, not zero and not an empty string.
+
+```sql
+SELECT NULL = NULL;              -- NULL, not true
+SELECT * FROM students WHERE gpa IS NULL;
+SELECT COALESCE(gpa, 0.00) FROM students;
+SELECT NULLIF(email, '') FROM students;
+```
+
+Conditional values:
+
+```sql
+SELECT
+  full_name,
+  CASE
+    WHEN gpa >= 3.50 THEN 'honors'
+    WHEN gpa >= 2.00 THEN 'pass'
+    ELSE 'review'
+  END AS status
+FROM students;
+```
+
+Common functions:
+
+```sql
+SELECT lower(email), upper(full_name), length(full_name) FROM students;
+SELECT current_date, now(), age(current_date, birth_date) FROM students;
+SELECT round(gpa, 1), abs(gpa - 3.00) FROM students;
+```
+
+## 12. Aggregate data
+
+```sql
+SELECT
+  COUNT(*) AS student_count,
+  AVG(gpa) AS average_gpa,
+  MIN(gpa) AS lowest_gpa,
+  MAX(gpa) AS highest_gpa
+FROM students;
+```
+
+Group rows:
+
+```sql
+SELECT course_code, COUNT(*) AS enrolled_count
+FROM enrollments
+GROUP BY course_code;
+```
+
+Filter groups with `HAVING`:
+
+```sql
+SELECT course_code, COUNT(*) AS enrolled_count
+FROM enrollments
+GROUP BY course_code
+HAVING COUNT(*) >= 10;
+```
+
+Logical order:
+
+```text
+FROM -> WHERE -> GROUP BY -> HAVING -> SELECT -> ORDER BY -> LIMIT
+```
+
+## 13. Join tables
+
+```sql
+SELECT
+  s.full_name,
+  e.course_code,
+  e.enrolled_at
+FROM students AS s
+JOIN enrollments AS e ON e.student_id = s.sid;
+```
+
+| Join | Result |
+|---|---|
+| `INNER JOIN` or `JOIN` | Matching rows only |
+| `LEFT JOIN` | Every left row, matching right rows when available |
+| `RIGHT JOIN` | Every right row, matching left rows when available |
+| `FULL OUTER JOIN` | Every row from both sides |
+| `CROSS JOIN` | Cartesian product |
+
+Find students without enrollments:
+
+```sql
+SELECT s.*
+FROM students AS s
+LEFT JOIN enrollments AS e ON e.student_id = s.sid
+WHERE e.student_id IS NULL;
+```
+
+Self join example:
+
+```sql
+SELECT employee.name, manager.name AS manager_name
+FROM employees AS employee
+LEFT JOIN employees AS manager ON employee.manager_id = manager.id;
+```
+
+## 14. Set operations
+
+```sql
+SELECT email FROM students
+UNION
+SELECT email FROM alumni;
+```
+
+| Operation | Behavior |
+|---|---|
+| `UNION` | Combine and remove duplicates |
+| `UNION ALL` | Combine and retain duplicates |
+| `INTERSECT` | Rows common to both queries |
+| `EXCEPT` | Rows from first query absent from second |
+
+Each query must return the same number of compatible columns.
+
+## 15. Subqueries and CTEs
+
+Scalar subquery:
+
+```sql
+SELECT full_name, gpa
+FROM students
+WHERE gpa > (SELECT AVG(gpa) FROM students);
+```
+
+Existence test:
+
+```sql
+SELECT s.*
+FROM students AS s
+WHERE EXISTS (
+  SELECT 1
+  FROM enrollments AS e
+  WHERE e.student_id = s.sid
+);
+```
+
+Common Table Expression:
+
+```sql
+WITH course_sizes AS (
+  SELECT course_code, COUNT(*) AS size
+  FROM enrollments
+  GROUP BY course_code
+)
+SELECT *
+FROM course_sizes
+WHERE size >= 10;
+```
+
+Recursive CTE, useful for hierarchies:
+
+```sql
+WITH RECURSIVE org AS (
+  SELECT id, name, manager_id, 0 AS depth
+  FROM employees
+  WHERE manager_id IS NULL
+
+  UNION ALL
+
+  SELECT e.id, e.name, e.manager_id, org.depth + 1
+  FROM employees AS e
+  JOIN org ON e.manager_id = org.id
+)
+SELECT * FROM org ORDER BY depth, name;
+```
+
+## 16. Window functions
+
+Window functions calculate across related rows without collapsing them.
+
+```sql
+SELECT
+  full_name,
+  gpa,
+  RANK() OVER (ORDER BY gpa DESC) AS rank,
+  AVG(gpa) OVER () AS class_average
+FROM students;
+```
+
+Partition by group:
+
+```sql
+SELECT
+  course_code,
+  student_id,
+  ROW_NUMBER() OVER (
+    PARTITION BY course_code
+    ORDER BY enrolled_at
+  ) AS enrollment_order
+FROM enrollments;
+```
+
+Useful window functions:
+
+```text
+ROW_NUMBER, RANK, DENSE_RANK, LAG, LEAD,
+FIRST_VALUE, LAST_VALUE, SUM, AVG, COUNT
+```
+
+## 17. Update and delete rows
+
+```sql
+UPDATE students
+SET gpa = 4.00
+WHERE sid = 1;
+```
+
+Inspect changed rows:
+
+```sql
+UPDATE students
+SET gpa = gpa + 0.10
+WHERE gpa < 3.00
+RETURNING sid, full_name, gpa;
+```
+
+Delete selected rows:
+
+```sql
+DELETE FROM students
+WHERE sid = 1
+RETURNING *;
+```
+
+Delete all rows but keep the table:
+
+```sql
+DELETE FROM students;
+TRUNCATE TABLE students;
+TRUNCATE TABLE students RESTART IDENTITY;
+```
+
+Delete a table definition and all its rows:
+
+```sql
+DROP TABLE students;
+DROP TABLE IF EXISTS students;
+DROP TABLE students CASCADE;
+```
+
+Use `CASCADE` only when you intentionally want dependent objects removed.
+
+## 18. Merge source data
+
+PostgreSQL supports `MERGE` for synchronizing source and target tables.
+
+```sql
+MERGE INTO students AS target
+USING imported_students AS source
+ON target.email = source.email
+WHEN MATCHED THEN
+  UPDATE SET full_name = source.full_name,
+             gpa = source.gpa
+WHEN NOT MATCHED THEN
+  INSERT (full_name, email, gpa)
+  VALUES (source.full_name, source.email, source.gpa);
+```
+
+For one-row insert-or-update, `INSERT ... ON CONFLICT` is usually simpler.
+
+## 19. Views and materialized views
+
+A view stores a query definition, not copied rows.
+
+```sql
+CREATE VIEW honor_students AS
+SELECT sid, full_name, gpa
+FROM students
+WHERE gpa >= 3.50;
+
+SELECT * FROM honor_students;
+DROP VIEW honor_students;
+```
+
+A materialized view stores query results physically and must be refreshed.
+
+```sql
+CREATE MATERIALIZED VIEW course_sizes AS
+SELECT course_code, COUNT(*) AS size
+FROM enrollments
+GROUP BY course_code;
+
+REFRESH MATERIALIZED VIEW course_sizes;
+DROP MATERIALIZED VIEW course_sizes;
+```
+
+## 20. Indexes and query plans
+
+Create an index for frequent selective lookups:
+
+```sql
+CREATE INDEX students_email_idx ON students (email);
+CREATE INDEX students_gpa_idx ON students (gpa);
+DROP INDEX students_gpa_idx;
+```
+
+Inspect PostgreSQL's plan without executing:
+
+```sql
+EXPLAIN
+SELECT * FROM students WHERE email = 'alice@example.com';
+```
+
+Execute and measure the real plan:
+
+```sql
+EXPLAIN ANALYZE
+SELECT * FROM students WHERE email = 'alice@example.com';
+```
+
+An index can improve reads but costs storage and can slow inserts, updates, and
+
+## 21. Transactions, concurrency, and locks
+
+```sql
+BEGIN;
+
+UPDATE students
+SET gpa = 4.00
+WHERE sid = 1;
+
+COMMIT;
+```
+
+Undo all changes since `BEGIN`:
+
+```sql
+ROLLBACK;
+```
+
+Use savepoints for partial rollback:
+
+```sql
+BEGIN;
+INSERT INTO students (full_name, email) VALUES ('Test', 'test@example.com');
+SAVEPOINT before_risky_change;
+UPDATE students SET gpa = 9.99 WHERE email = 'test@example.com';
+ROLLBACK TO SAVEPOINT before_risky_change;
+COMMIT;
+```
+
+Isolation level:
+
+```sql
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+-- Work that must behave as if transactions run one at a time.
+COMMIT;
+```
+
+Explicit locks are advanced tools:
+
+```sql
+LOCK TABLE students IN SHARE MODE;
+SELECT * FROM students WHERE sid = 1 FOR UPDATE;
+```
+
+## 22. Roles and permissions
+
+```sql
+CREATE ROLE analyst LOGIN PASSWORD 'use-a-secret-manager';
+CREATE ROLE reader;
+
+GRANT CONNECT ON DATABASE lab TO reader;
+GRANT USAGE ON SCHEMA public TO reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO reader;
+
+GRANT SELECT, INSERT, UPDATE ON students TO analyst;
+REVOKE DELETE ON students FROM analyst;
+
+DROP ROLE reader;
+```
+
+For the course container, keep roles simple. In real systems, grant the least
+privilege needed and never store passwords in committed SQL files.
+
+## 23. Functions, procedures, and triggers
+
+SQL function:
+
+```sql
+CREATE FUNCTION student_count()
+RETURNS BIGINT
+LANGUAGE sql
+AS $$
+  SELECT COUNT(*) FROM students;
+$$;
+
+SELECT student_count();
+DROP FUNCTION student_count();
+```
+
+PL/pgSQL function:
+
+```sql
+CREATE FUNCTION is_honors(gpa NUMERIC)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RETURN gpa >= 3.50;
+END;
+$$;
+```
+
+Trigger shape:
+
+```sql
+CREATE FUNCTION set_updated_at()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER students_updated_at
+BEFORE UPDATE ON students
+FOR EACH ROW
+EXECUTE FUNCTION set_updated_at();
+```
+
+Triggers are powerful but hidden behavior. Prefer clear constraints and normal
+application logic unless automatic database-side enforcement is necessary.
+
+## 24. Import and export
+
+Server-side `COPY` uses paths visible to the PostgreSQL server process:
+
+```sql
+COPY students TO '/server/path/students.csv' WITH (FORMAT csv, HEADER true);
+```
+
+Client-side `psql` `\copy` uses paths visible to the `psql` client:
+
+```text
+\copy students TO '/client/path/students.csv' WITH (FORMAT csv, HEADER true)
+\copy students FROM '/client/path/students.csv' WITH (FORMAT csv, HEADER true)
+```
+
+For Docker, distinguish host paths from container paths exactly as with `\i`.
+
+## 25. Inspect system metadata with SQL
+
+Columns:
+
+```sql
+SELECT
+  column_name,
+  data_type,
+  is_nullable,
+  column_default
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name = 'students'
+ORDER BY ordinal_position;
+```
+
+Constraints:
+
+```sql
+SELECT
+  conname AS constraint_name,
+  pg_get_constraintdef(oid) AS definition
+FROM pg_constraint
+WHERE conrelid = 'public.students'::regclass;
+```
+
+Tables in a schema:
+
+```sql
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = 'public'
+  AND table_type = 'BASE TABLE'
+ORDER BY table_name;
+```
+
+## 26. Maintenance and diagnostics
+
+```sql
+ANALYZE students;
+VACUUM students;
+VACUUM ANALYZE students;
+```
+
+Active sessions:
+
+```sql
+SELECT pid, usename, datname, state, query
+FROM pg_stat_activity
+ORDER BY query_start DESC NULLS LAST;
+```
+
+Database size:
+
+```sql
+SELECT pg_size_pretty(pg_database_size(current_database()));
+```
+
+Table size:
+
+```sql
+SELECT pg_size_pretty(pg_total_relation_size('public.students'));
+```
+
+Use these as observation tools. Do not terminate sessions or change global
+settings unless you understand the impact.
+
+## 27. Bookstore example, end to end
+
+```sql
+DROP TABLE IF EXISTS order_lines CASCADE;
+DROP TABLE IF EXISTS orders CASCADE;
+DROP TABLE IF EXISTS books CASCADE;
+DROP TABLE IF EXISTS customers CASCADE;
+
+CREATE TABLE books (
+  isbn TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  price NUMERIC(8, 2) NOT NULL CHECK (price >= 0)
+);
+
+CREATE TABLE customers (
+  customer_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE orders (
+  order_id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  customer_id BIGINT NOT NULL REFERENCES customers (customer_id),
+  ordered_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE order_lines (
+  order_id BIGINT NOT NULL REFERENCES orders (order_id) ON DELETE CASCADE,
+  isbn TEXT NOT NULL REFERENCES books (isbn),
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  unit_price NUMERIC(8, 2) NOT NULL CHECK (unit_price >= 0),
+  PRIMARY KEY (order_id, isbn)
+);
+
+INSERT INTO books (isbn, title, price) VALUES
+  ('978-0-01', 'SQL Foundations', 39.90),
+  ('978-0-02', 'Database Systems', 49.90);
+
+INSERT INTO customers (name, email) VALUES
+  ('Alice', 'alice@example.com'),
+  ('Bob', 'bob@example.com');
+
+INSERT INTO orders (customer_id)
+VALUES (1)
+RETURNING order_id;
+
+INSERT INTO order_lines (order_id, isbn, quantity, unit_price) VALUES
+  (1, '978-0-01', 2, 39.90),
+  (1, '978-0-02', 1, 49.90);
+
+SELECT
+  c.name,
+  o.order_id,
+  SUM(ol.quantity * ol.unit_price) AS order_total
+FROM customers AS c
+JOIN orders AS o ON o.customer_id = c.customer_id
+JOIN order_lines AS ol ON ol.order_id = o.order_id
+GROUP BY c.name, o.order_id
+ORDER BY o.order_id;
+```
+
+## 28. Course workflow
+
+Keep scripts replayable:
+
+```text
+sql/
+  00_schema.sql       Tables, constraints, indexes, views
+  01_seed.sql         Deterministic test data
+  02_queries.sql      Read queries and exercise answers
+  03_changes.sql      Controlled schema/data changes
+  99_reset.sql        Optional destructive reset
+```
+
+Recommended loop:
+
+```text
+1. Write a small schema.
+2. Run it.
+3. Inspect with \d+.
+4. Insert realistic rows.
+5. Query expected and edge cases.
+6. Add constraints that reject bad data.
+7. Use EXPLAIN ANALYZE when performance becomes relevant.
+8. Keep the successful commands in SQL files.
+```
+
+## 29. Fast command map
+
+```text
+Create table        CREATE TABLE ...
+Inspect table       \d+ table_name
+Add column          ALTER TABLE ... ADD COLUMN ...
+Insert rows         INSERT INTO ... VALUES ...
+Read rows           SELECT ... FROM ... WHERE ...
+Update rows         UPDATE ... SET ... WHERE ...
+Delete rows         DELETE FROM ... WHERE ...
+Empty table         TRUNCATE TABLE ...
+Remove table        DROP TABLE ...
+Create database     CREATE DATABASE ...
+Remove database     DROP DATABASE ...
+Join tables         SELECT ... FROM a JOIN b ON ...
+Group rows          GROUP BY ... HAVING ...
+Avoid conflicts     INSERT ... ON CONFLICT ...
+Transaction         BEGIN ... COMMIT or ROLLBACK
+Plan query          EXPLAIN ANALYZE ...
+Run file            \i /container/path/file.sql
+Quit psql           \q
+```

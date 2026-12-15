@@ -1,0 +1,23 @@
+services:
+  db:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command: >
+      postgres
+      -c max_wal_size=4GB
+      -c shared_buffers=1GB
+      -c wal_buffers=64MB
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - lab_postgres:/var/lib/postgresql/data
+      - ./:/labs
+
+volumes:
+  lab_postgres:

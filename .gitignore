@@ -1,0 +1,21 @@
+# Secrets and local credentials (never commit)
+.env
+.env.*
+!.env.example
+.nvim.lua
+.nvim.lua~
+
+# Editor and backup files
+*~
+*.swp
+*.swo
+.DS_Store
+
+# Python artefacts
+__pycache__/
+*.py[cod]
+.venv/
+
+# Large local dataset downloads (multi-GB, machine-specific)
+lab2_query_optim/imdb.sql
+lab2_query_optim/IMDB.zip

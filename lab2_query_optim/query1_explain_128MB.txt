@@ -1,0 +1,43 @@
+explain analyze verbose select distinct m.title, p.name
+from movie m, cast_info c, person p, role_type r
+where p.id = c.person_id
+and c.movie_id = m.id e
+                                                   Worker 1:  actual time=0.061..0.063 rows=2 loops=1
+                                 ->  Parallel Hash  (cost=72030.39..72030.39 rows=1626239 width=21) (actual
+time=555.726..555.727 rows=1300991 loops=3)
+                                       Output: m.title, m.id
+                                       Buckets: 131072  Batches: 32  Memory Usage: 7936kB
+                                       Worker 0:  actual time=545.053..545.055 rows=1186069 loops=1
+                                       Worker 1:  actual time=544.962..544.964 rows=1215319 loops=1
+                                       ->  Parallel Seq Scan on public.movie m  (cost=0.00..72030.39 rows=16
+26239 width=21) (actual time=207.310..322.480 rows=1300991 loops=3)
+                                             Output: m.title, m.id
+                                             Worker 0:  actual time=227.287..331.972 rows=1186069 loops=1
+                                             Worker 1:  actual time=219.695..326.915 rows=1215319 loops=1
+                           ->  Memoize  (cost=0.44..0.48 rows=1 width=19) (actual time=0.002..0.002 rows=1 l
+oops=28817745)
+                                 Output: p.name, p.id
+                                 Cache Key: c.person_id
+                                 Cache Mode: logical
+                                 Hits: 5391494  Misses: 4232283  Evictions: 4162879  Overflows: 0  Memory Us
+age: 8193kB
+                                 Worker 0:  actual time=0.002..0.002 rows=1 loops=9584035
+                                   Hits: 5371891  Misses: 4212144  Evictions: 4142776  Overflows: 0  Memory
+Usage: 8193kB
+                                 Worker 1:  actual time=0.002..0.002 rows=1 loops=9609933
+                                   Hits: 5392179  Misses: 4217754  Evictions: 4148461  Overflows: 0  Memory
+Usage: 8193kB
+                                 ->  Index Scan using name_pkey on public.person p  (cost=0.43..0.47 rows=1
+width=19) (actual time=0.002..0.002 rows=1 loops=12662181)
+                                       Output: p.name, p.id
+                                       Index Cond: (p.id = c.person_id)
+                                       Worker 0:  actual time=0.002..0.002 rows=1 loops=4212144
+                                       Worker 1:  actual time=0.002..0.002 rows=1 loops=4217754
+ Planning Time: 3.759 ms
+ JIT:
+   Functions: 94
+   Options: Inlining true, Optimization true, Expressions true, Deforming true
+   Timing: Generation 4.729 ms (Deform 2.114 ms), Inlining 181.610 ms, Optimization 260.122 ms, Emission 180
+.508 ms, Total 626.970 ms
+ Execution Time: 73883.672 ms
+(87 rows)

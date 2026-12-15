@@ -1,0 +1,95 @@
+- 1. init duration: 
+  - real 6m11.417s
+  - user 0min5.766s
+  - sys 0min5.952s
+
+- 2. disk info:
+  - brand: KIOXIA
+  - model: BG6 (DRAM-less)
+  - size: 1024 GB (953.9 GiB)
+  - transfer_rate:
+      pcie_link: "PCIe 4.0 x4 (16.0 GT/s, 4 lanes)"
+      theoretical_max: "~7.88 GB/s"
+      measured_write: "2.1 GB/s (dd direct)"
+      measured_read: "3.4 GB/s (dd direct)"
+
+- 3. psql:
+  - memory (shared_buffers): 128MB -> 1Go  (runtime override via compose; postgresql.conf still reads 128MB)
+  - version: 17.11
+
+- 3.1 query1: all (movie title, actor name) pairs
+  - plan source: explain analyse verbose, shared_buffers 1Go; Dalibo plan/884a49e3cc1e1110
+  - execution time: 53809.601ms (run), 55639.152ms (re-run); vs 73883.672ms at 128MB
+  - (a) two slowest operators (duration view):
+    - Sort: 25s682ms — external merge, Disk: 396416kB ( spill to disk )
+    - Gather Merge: 7s806ms
+  - (b) most selective operator:
+    - Seq Scan on role_type r: Filter role='actor' OR 'actress' — 2 rows kept, 10 removed; cost 1.18
+  - (c) rows view — two operators returning most rows:
+    - Parallel Seq Scan on cast_info c: 53659392 rows
+    - Sort / Nested Loop / Parallel Hash Join / Memoize: 28817745 rows each
+  - (d) cost view — highest estimated cost vs slowest:
+    - highest self cost (Dalibo cost view = total minus children): Gather Merge, cost 862294.20, duration 7s806ms
+    - highest total cost (cumulative, raw EXPLAIN): Unique (top), cost 2468728.13, duration 2s150ms
+    - slowest: Sort, self cost 595119.28 (total 1550469.30), duration 25s682ms
+    - they are NOT the same: optimizer's most expensive node is not the slowest; Sort was estimated at 595119.28 but actually spent 25s682ms on an external merge spilling 396416kB
+  - (e) important estimation error: yes
+    - Sort: estimated 3730975 rows, actual 9605915 rows (2.6x underestimate), propagates to Gather Merge / Unique
+    - Unique (top): estimated 7461950, actual 26907558 (3.6x underestimate)
+    - cast_info scan: estimated 22385850, actual 17886464 per loop (overestimate); Dalibo rows view aggregates to 53659392 (3 loops)
+    - role_type scan: estimated 2, actual 2 (exact); Memoize / Index Scan: estimated 1, actual 1 per probe (exact)
+  - comparison with previous run at 128MB: same plan shape (costs unchanged, 32 hash batches, 8MB Memoize cache), only timings differ; 1Go is ~27% faster; buffer increase did not change the plan
+
+- 3.1 step 4: PGDIR (data directory)
+  - query: select setting from pg_settings where name = 'data_directory'
+  - PGDIR: /var/lib/postgresql/data
+  - note: runtime shared_buffers = 131072 (8kB units) = 1GB; postgresql.conf on disk still reads 128MB (compose -c override wins)
+
+- 3.1 steps 5-8: stop server, change shared_buffers, restart
+  - step 5: exit ALL psql clients (via \\q in client); verified no psql process remained
+  - step 6: stop server — Docker equivalent of "pg_ctl stop -D PGDIR": docker compose stop db (PID 1 is postgres, cannot pg_ctl stop from inside a stopped container)
+  - step 7: change shared_buffers: halved 1GB -> 512MB in compose command (-c shared_buffers). postgresql.conf inside PGDIR is root-owned in the named volume and is overridden by the -c flag anyway, so the compose command is the real control point
+  - step 8: docker compose up -d db (recreates postgres); verify: show shared_buffers -> 512MB
+
+- 3.1 step 9: re-run explain analyze verbose query1 at 512MB (new client)
+  - execution time: 56554.782ms (512MB) vs 55639.152ms (1GB re-run) vs 53809.601ms (1GB pane run) vs 73883.672ms (128MB baseline)
+  - plan: IDENTICAL shape and costs to the 1GB run — Unique 2468728.13, Gather Merge 2431418.38, Sort 1550469.30, Nested Loop 955350.02, Parallel Hash Join 829784.31, Hash Join 679424.12, Parallel Seq Scan cast_info 599906.50, Parallel Hash movie 72030.39, Memoize 0.48, Index Scan person 0.47
+  - Sort: external merge Disk 385664kB (vs 396416kB at 1GB)
+  - Memoize: Hits 5179035, Misses 4055219, Evictions 3985873, 8193kB (vs 5327268 / 4161746 / 4092347 at 1GB)
+  - answer to TD question 9: NO difference in the plan; only timings and disk-spill size differ. shared_buffers is not an input to the optimizer's cost model (effective_cache_size is), so halving 1GB->512MB cannot change operator choice or estimated cost
+  - note: 512MB was ~1.6% slower than the 1GB re-run — within run-to-run noise, not a plan effect
+
+- 3.2 query2: king movies (title like 'King%' and production_year=2015 and role='actor')
+  - step 1 plan (before): explain analyze verbose; execution time 151.619ms; planning 1.628ms
+    - Gather cost=1002.03..82526.60, rows=23 est / 609 actual
+    - Nested Loop cost=2.03..81524.30, rows=10 est / 203 actual (x3 loops)
+    - Hash Join cost=1.60..81519.64 (c.role_id = r.id)
+    - Nested Loop cost=0.44..81518.07
+    - Parallel Seq Scan on movie m: cost=0.00..80161.59 rows=8 est / 51 actual (x3); Filter title like 'King%' AND production_year=2015; Rows Removed by Filter: 1300940; actual time 3.259..130.962ms
+    - Index Scan cast_info_idx_mid: cost=0.44..169.15, rows=41 est / 14 actual (153 loops)
+    - Seq Scan role_type r: filter role='actor', 1 row kept / 11 removed
+    - Index Scan name_pkey person p: 609 loops
+  - step 2 most inefficient operator: Parallel Seq Scan on public.movie m — scans ~1.3M rows and discards 1300940 to keep 51; actual 130.962ms of the 151.619ms total (~86%). Estimated 8 rows vs 51 actual (6x underestimate); cost 80161.59 dominates the whole plan. No index on production_year or title prefix exists.
+  - step 3 proposals:
+    - (a) index: CREATE INDEX idx_movie_year_title ON movie (production_year, title text_pattern_ops) — equality on year plus prefix LIKE 'King%' can both use this btree
+    - (b) multi-attribute statistic: CREATE STATISTICS s1(mcv) ON title, production_year FROM movie — captures the correlation between title prefix and year, proposal intent, not a measured result (residual estimate after optimization: 20 vs 153 rows); then ANALYZE movie
+  - note: pg_statistic_ext was empty before (no extended statistics); existing movie indexes were only on id, imdb_index, md5sum, phonetic_code, episode_of_id, season_nr, episode_nr — none usable for the two filters
+  - step 4 implemented (DDL):
+    - CREATE INDEX idx_movie_year_title ON movie (production_year, title text_pattern_ops);
+    - CREATE STATISTICS s1(mcv) ON title, production_year FROM movie;
+    - ANALYZE movie;
+    - verified: idx_movie_year_title present in pg_indexes, s1 present in pg_statistic_ext
+  - step 4 plan (after): execution time 10.828ms (vs 151.619ms before) — ~14x faster
+    - plan shape changed completely: Gather + 2 parallel workers gone; no Parallel Seq Scan on movie anymore
+    - Nested Loop cost=1.43..3415.08 rows=23 est / 609 actual
+    - Index Scan using idx_movie_year_title on movie: cost=0.56..8.58 rows=20 est / 153 actual (vs 80161.59 / 51 actual before); Index Cond: (production_year=2015 AND title ~>=~ 'King' AND title ~<~ 'Kinh'); Filter title like 'King%'; actual 0.066..1.226ms (was 3.259..130.962ms)
+    - Index Scan cast_info_idx_mid: 153 loops, 14 rows each, actual 0.006..0.022ms
+    - Seq Scan role_type r: 1 row kept, 11 removed
+    - Index Scan name_pkey person p: 609 loops
+    - planning 2.066ms (was 1.628ms)
+  - did performance improve: YES — 151.619ms -> 10.828ms; the 1.3M-row sequential scan was replaced by a 153-row index range scan; top cost dropped from 80161.59 to 8.58
+  - note: index alone drives the gain; the MCV statistic s1 was created as proposed but the remaining 20-vs-153 estimate gap shows the correlation between title prefix and year is still only partly captured (text_pattern_ops range is estimated independently of the LIKE filter)
+  - Dalibo inspection (step 4): plan/cb24f5fc93d2h3e4 created 12:59pm; Execution time 10.8ms, Planning 2.07ms; plan tree: Nested Loop -> Nested Loop (Seq Scan role_type + Nested Loop(Index Scan idx_movie_year_title + Index Scan cast_info_idx_mid)) + Index Scan name_pkey; no Parallel Seq Scan, no Gather — the visualization confirms the 1.3M-row scan was eliminated
+
+
+

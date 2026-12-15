@@ -1,0 +1,90 @@
+                                                                                     QUERY PLAN
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Unique  (cost=1542141.89..2468728.13 rows=7461950 width=32) (actual time=39254.931..55005.438 rows=26907558 loops=1)
+   Output: m.title, p.name
+   ->  Gather Merge  (cost=1542141.89..2431418.38 rows=7461950 width=32) (actual time=39254.929..52855.410 rows=27483205 loops=1)
+         Output: m.title, p.name
+         Workers Planned: 2
+         Workers Launched: 2
+         ->  Unique  (cost=1541141.86..1569124.18 rows=3730975 width=32) (actual time=38783.300..45049.794 rows=9161068 loops=3)
+               Output: m.title, p.name
+               Worker 0:  actual time=39233.707..45943.464 rows=9083003 loops=1
+                 JIT:
+                   Functions: 31
+                   Options: Inlining true, Optimization true, Expressions true, Deforming true
+                   Timing: Generation 0.953 ms (Deform 0.415 ms), Inlining 48.808 ms, Optimization 56.272 ms, Emission 43.705 ms, Total 149.738 ms
+               Worker 1:  actual time=38721.188..45676.158 rows=9352816 loops=1
+                 JIT:
+                   Functions: 31
+                   Options: Inlining true, Optimization true, Expressions true, Deforming true
+                   Timing: Generation 0.676 ms (Deform 0.310 ms), Inlining 44.090 ms, Optimization 49.507 ms, Emission 35.848 ms, Total 130.121 ms
+               ->  Sort  (cost=1541141.86..1550469.30 rows=3730975 width=32) (actual time=38783.298..44087.961 rows=9605915 loops=3)
+                     Output: m.title, p.name
+                     Sort Key: m.title, p.name
+                     Sort Method: external merge  Disk: 396416kB
+                     Worker 0:  actual time=39233.705..44875.410 rows=9520706 loops=1
+                       Sort Method: external merge  Disk: 397656kB
+                     Worker 1:  actual time=38721.186..44584.880 rows=9808025 loops=1
+                       Sort Method: external merge  Disk: 409784kB
+                     ->  Nested Loop  (cost=101889.03..955350.02 rows=3730975 width=32) (actual time=3446.023..18406.046 rows=9605915 loops=3)
+                           Output: m.title, p.name
+                           Inner Unique: true
+                           Worker 0:  actual time=3429.145..18362.530 rows=9520706 loops=1
+                           Worker 1:  actual time=3443.112..18417.104 rows=9808025 loops=1
+                           ->  Parallel Hash Join  (cost=101888.58..829784.31 rows=3730975 width=21) (actual time=3444.751..7557.507 rows=9605915 loops=3)
+                                 Output: m.title, c.person_id
+                                 Inner Unique: true
+                                 Hash Cond: (c.movie_id = m.id)
+                                 Worker 0:  actual time=3427.712..7516.779 rows=9520706 loops=1
+                                 Worker 1:  actual time=3441.934..7570.464 rows=9808025 loops=1
+                                 ->  Hash Join  (cost=1.20..679424.12 rows=3730975 width=8) (actual time=0.090..2072.804 rows=9605915 loops=3)
+                                       Output: c.person_id, c.movie_id
+                                       Inner Unique: true
+                                       Hash Cond: (c.role_id = r.id)
+                                       Worker 0:  actual time=0.094..2072.600 rows=7920046 loops=1
+                                       Worker 1:  actual time=0.090..2075.733 rows=11124702 loops=1
+                                       ->  Parallel Seq Scan on public.cast_info c  (cost=0.00..599906.50 rows=22385850 width=12) (actual time=0.029..818.223 rows=17886464 loops=3)
+                                             Output: c.id, c.person_id, c.movie_id, c.person_role_id, c.note, c.nr_order, c.role_id
+                                             Worker 0:  actual time=0.036..807.267 rows=15792640 loops=1
+                                             Worker 1:  actual time=0.032..822.838 rows=19781227 loops=1
+                                       ->  Hash  (cost=1.18..1.18 rows=2 width=4) (actual time=0.044..0.045 rows=2 loops=3)
+                                             Output: r.id
+                                             Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                             Worker 0:  actual time=0.042..0.044 rows=2 loops=1
+                                             Worker 1:  actual time=0.040..0.042 rows=2 loops=1
+                                             ->  Seq Scan on public.role_type r  (cost=0.00..1.18 rows=2 width=4) (actual time=0.039..0.040 rows=2 loops=3)
+                                                   Output: r.id
+                                                   Filter: (((r.role)::text = 'actor'::text) OR ((r.role)::text = 'actress'::text))
+                                                   Rows Removed by Filter: 10
+                                                   Worker 0:  actual time=0.037..0.038 rows=2 loops=1
+                                                   Worker 1:  actual time=0.036..0.037 rows=2 loops=1
+                                 ->  Parallel Hash  (cost=72030.39..72030.39 rows=1626239 width=21) (actual time=454.881..454.882 rows=1300991 loops=3)
+                                       Output: m.title, m.id
+                                       Buckets: 131072  Batches: 32  Memory Usage: 7936kB
+                                       Worker 0:  actual time=447.827..447.829 rows=1183728 loops=1
+                                       Worker 1:  actual time=449.576..449.577 rows=1337661 loops=1
+                                       ->  Parallel Seq Scan on public.movie m  (cost=0.00..72030.39 rows=1626239 width=21) (actual time=145.044..295.846 rows=1300991 loops=3)
+                                             Output: m.title, m.id
+                                             Worker 0:  actual time=148.962..293.108 rows=1183728 loops=1
+                                             Worker 1:  actual time=129.623..286.216 rows=1337661 loops=1
+                           ->  Memoize  (cost=0.44..0.48 rows=1 width=19) (actual time=0.001..0.001 rows=1 loops=28817745)
+                                 Output: p.name, p.id
+                                 Cache Key: c.person_id
+                                 Cache Mode: logical
+                                 Hits: 5327268  Misses: 4161746  Evictions: 4092347  Overflows: 0  Memory Usage: 8193kB
+                                 Worker 0:  actual time=0.001..0.001 rows=1 loops=9520706
+                                   Hits: 5333775  Misses: 4186931  Evictions: 4117651  Overflows: 0  Memory Usage: 8193kB
+                                 Worker 1:  actual time=0.001..0.001 rows=1 loops=9808025
+                                   Hits: 5494717  Misses: 4313308  Evictions: 4244045  Overflows: 0  Memory Usage: 8193kB
+                                 ->  Index Scan using name_pkey on public.person p  (cost=0.43..0.47 rows=1 width=19) (actual time=0.001..0.001 rows=1 loops=12661985)
+                                       Output: p.name, p.id
+                                       Index Cond: (p.id = c.person_id)
+                                       Worker 0:  actual time=0.001..0.001 rows=1 loops=4186931
+                                       Worker 1:  actual time=0.001..0.001 rows=1 loops=4313308
+ Planning Time: 1.507 ms
+ JIT:
+   Functions: 94
+   Options: Inlining true, Optimization true, Expressions true, Deforming true
+   Timing: Generation 2.363 ms (Deform 1.042 ms), Inlining 146.531 ms, Optimization 163.685 ms, Emission 124.462 ms, Total 437.042 ms
+ Execution Time: 55639.152 ms
+(87 rows)
